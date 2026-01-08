@@ -1,0 +1,116 @@
+"""
+Arquivo de configuração para o script bq2sql_full_load.py
+Copie este arquivo para config.py e preencha com suas credenciais
+"""
+
+# ============================
+# CONFIGURAÇÕES DO GOOGLE BIG QUERY
+# ============================
+GCP_KEY_PATH = r"CAMINHO_PARA_SEU_ARQUIVO_DE_CREDENCIAIS.json"
+PROJECT_ID = "seu-project-id"
+DATASET = "seu-dataset"
+TABELA = "sua-tabela"
+
+# ============================
+# FILTRO POR COMPETÊNCIA (MÊS)
+# ============================
+# Formato: YYYYMMDD (ex: '20251001' para outubro/2025)
+COMPETENCIA_FILTRO = "20251101"
+# COMPETENCIA_AUTO = False  
+
+# ============================
+# CONFIGURAÇÕES DO SQL SERVER - HOMOLOGAÇÃO
+# ============================
+SQL_SERVER_HOMOL = "seu-servidor-homol"
+SQL_PORT_HOMOL = 1433
+SQL_DATABASE_HOMOL = "SEU_DATABASE_HOMOL"
+SQL_USER_HOMOL = "seu-usuario"
+SQL_PASSWORD_HOMOL = "sua-senha"
+SQL_SCHEMA_HOMOL = "SEU_SCHEMA"
+SQL_TABELA_DESTINO_HOMOL = "SEU_SCHEMA.SUA_TABELA"
+SQL_TABELA_CONTROLE_HOMOL = "SEU_SCHEMA.metadata_controle_importacao"
+
+# ============================
+# CONFIGURAÇÕES DO SQL SERVER - PRODUÇÃO
+# ============================
+SQL_SERVER_PROD = "seu-servidor-prod"
+SQL_PORT_PROD = 1433
+SQL_DATABASE_PROD = "SEU_DATABASE_PROD"
+SQL_USER_PROD = "seu-usuario"
+SQL_PASSWORD_PROD = "sua-senha"
+SQL_SCHEMA_PROD = "SEU_SCHEMA"
+SQL_TABELA_DESTINO_PROD = "SEU_SCHEMA.SUA_TABELA"
+
+# ============================
+# CONFIGURAÇÕES PADRÃO (para compatibilidade com scripts existentes)
+# ============================
+# ALTERADO PARA PRODUÇÃO
+SQL_SERVER = SQL_SERVER_PROD
+SQL_PORT = SQL_PORT_PROD
+SQL_DATABASE = SQL_DATABASE_PROD
+SQL_USER = SQL_USER_PROD
+SQL_PASSWORD = SQL_PASSWORD_PROD
+SQL_SCHEMA = SQL_SCHEMA_PROD
+SQL_TABELA_DESTINO = SQL_TABELA_DESTINO_PROD
+SQL_TABELA_CONTROLE = SQL_TABELA_CONTROLE_HOMOL  # Tabela de controle (mantém HOMOL para histórico)
+
+
+# ============================
+# FUNÇÕES PARA OBTER CONFIGURAÇÕES
+# ============================
+def get_sql_config():
+    """Retorna as configurações SQL Server (padrão: homologação)"""
+    return {
+        'server': SQL_SERVER,
+        'port': SQL_PORT,
+        'database': SQL_DATABASE,
+        'user': SQL_USER,
+        'password': SQL_PASSWORD,
+        'schema': SQL_SCHEMA,
+        'tabela_destino': SQL_TABELA_DESTINO,
+        'tabela_controle': SQL_TABELA_CONTROLE
+    }
+
+def get_sql_config_homol():
+    """Retorna as configurações SQL Server de Homologação"""
+    return {
+        'server': SQL_SERVER_HOMOL,
+        'port': SQL_PORT_HOMOL,
+        'database': SQL_DATABASE_HOMOL,
+        'user': SQL_USER_HOMOL,
+        'password': SQL_PASSWORD_HOMOL,
+        'schema': SQL_SCHEMA_HOMOL,
+        'tabela_destino': SQL_TABELA_DESTINO_HOMOL,
+        'tabela_controle': SQL_TABELA_CONTROLE_HOMOL
+    }
+
+def get_sql_config_prod():
+    """Retorna as configurações SQL Server de Produção"""
+    return {
+        'server': SQL_SERVER_PROD,
+        'port': SQL_PORT_PROD,
+        'database': SQL_DATABASE_PROD,
+        'user': SQL_USER_PROD,
+        'password': SQL_PASSWORD_PROD,
+        'schema': SQL_SCHEMA_PROD,
+        'tabela_destino': SQL_TABELA_DESTINO_PROD,
+        'tabela_controle': SQL_TABELA_CONTROLE_HOMOL  # Usa tabela de controle de HOMOL (ajustar se necessário)
+    }
+
+# ============================
+# CONFIGURAÇÕES DE PERFORMANCE
+# ============================
+BATCH_SIZE = 1000  # Tamanho do lote para inserção no SQL Server (otimizado de 1000 para 2500)
+
+# ============================
+# CONFIGURAÇÕES DE LOG
+# ============================
+LOG_DIR = "logs"
+LOG_LEVEL = "INFO"  # DEBUG, INFO, WARNING, ERROR, CRITICAL
+
+# ============================
+# CONFIGURAÇÕES DE AGENDAMENTO
+# ============================
+SCHEDULE_TIME = "06:00"  # Horário para execução diária (formato HH:MM)
+TASK_NAME = "BigQuery_SQLServer_Daily_Load"
+

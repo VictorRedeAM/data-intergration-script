@@ -1,0 +1,276 @@
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                    FLUXO DO PROCESSO bq2sql_full_load.py                    ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ETAPA 1: INICIALIZAÇÃO                                                      │
+│ ⏱️ Tempo: ~2-5 segundos                                                    │
+│ 📍 Onde: Memória RAM (variáveis Python)                                    │
+│                                                                             │
+│ • Carrega configurações do config.py                                        │
+│ • Inicializa sistema de logs                                               │
+│ • Define BATCH_SIZE = 1000                                                  │
+└─────────────────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ETAPA 2: CONEXÃO SQL SERVER                                                 │
+│ ⏱️ Tempo: ~1-3 segundos                                                    │
+│ 📍 Onde: Conexão de rede                                                   │
+│                                                                             │
+│ • Conecta ao SQL Server (172.16.0.11:1433)                                 │
+│ • Cria tabela de controle se não existir                                   │
+│ • Consulta última execução                                                 │
+└─────────────────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ETAPA 3: EXTRAÇÃO DO BIGQUERY ⚠️ GARGALO #1                                │
+│ ⏱️ Tempo: 30s - 15min (depende do volume)                                 │
+│ 📍 Onde: Memória RAM (DataFrame pandas)                                     │
+│                                                                             │
+│ • Conecta ao BigQuery                                                       │
+│ • Executa query SQL filtrada por competência                               │
+│ • Carrega TODOS os dados na RAM:                                           │
+│                                                                             │
+│   df = client.query(query).to_dataframe()                                  │
+│                                                                             │
+│   ⚠️ PROBLEMA: Carrega tudo de uma vez na memória                          │
+│   • 10.000 linhas  = ~5-15 segundos                                        │
+│   • 50.000 linhas  = ~30-90 segundos                                        │
+│   • 100.000 linhas = ~1-3 minutos                                           │
+│   • 500.000 linhas = ~5-15 minutos                                          │
+│                                                                             │
+│ 📦 DADOS ARMAZENADOS: DataFrame 'df' na RAM                                │
+│    (NÃO é salvo em disco, apenas na memória)                               │
+└─────────────────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ETAPA 4: GERAÇÃO DE HASH 🔴 GARGALO #2 (MAIOR)                             │
+│ ⏱️ Tempo: 1-10 minutos (depende do volume)                                │
+│ 📍 Onde: Memória RAM (processamento)                                         │
+│                                                                             │
+│ • Gera hash MD5 para verificação de integridade                            │
+│                                                                             │
+│   data_string = df.to_string(index=False)  ⚠️ MUITO LENTO!                │
+│   hash = md5(data_string)                                                  │
+│                                                                             │
+│   ⚠️ PROBLEMA: Converte TODO o DataFrame para string                       │
+│   • Para 50.000 linhas: pode levar 1-5 minutos                             │
+│   • Para 100.000 linhas: pode levar 3-10 minutos                           │
+│                                                                             │
+│ 📦 DADOS ARMAZENADOS: String temporária na RAM                             │
+│    (é descartada após gerar hash)                                          │
+└─────────────────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ETAPA 5: PREPARAÇÃO DOS DADOS ⚠️ GARGALO #3                                 │
+│ ⏱️ Tempo: 1-8 minutos (depende do volume)                                  │
+│ 📍 Onde: Memória RAM (DataFrame processado)                                │
+│                                                                             │
+│ 5.1 Verificação da Tabela (~1-2s)                                          │
+│     • Consulta estrutura da tabela SQL Server                              │
+│                                                                             │
+│ 5.2 Mapeamento de Colunas (~1-5s)                                          │
+│     • Compara colunas BigQuery ↔ SQL Server                                │
+│     • Filtra apenas colunas que existem                                    │
+│                                                                             │
+│ 5.3 Filtragem de Duplicatas (~10s - 5min)                                  │
+│     • SELECT DISTINCT COMPETENCIA FROM tabela  ⚠️ Pode ser lento          │
+│     • Remove linhas que já existem                                          │
+│                                                                             │
+│ 5.4 Conversão de Tipos e Tratamento (~1-3min)                             │
+│     • Converte datas para YYYYMMDD                                         │
+│     • Converte tipos (int, float, string)                                  │
+│     • Trunca valores que excedem tamanho                                   │
+│                                                                             │
+│     ⚠️ PROBLEMA: Usa apply() que processa linha por linha                   │
+│     df[col] = df[col].apply(truncar_valor)  ← LENTO!                      │
+│                                                                             │
+│ 📦 DADOS ARMAZENADOS: DataFrame 'df_filtrado' na RAM                       │
+│    (mesmo DataFrame, mas modificado)                                       │
+└─────────────────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ETAPA 6: INSERÇÃO NO SQL SERVER ⚠️ GARGALO #4                              │
+│ ⏱️ Tempo: 2-10 minutos (depende do volume)                                │
+│ 📍 Onde: SQL Server (banco de dados permanente)                           │
+│                                                                             │
+│ • Divide dados em lotes de 1000 registros (BATCH_SIZE)                    │
+│                                                                             │
+│   Para cada lote de 1000 registros:                                       │
+│                                                                             │
+│   1. Prepara dados linha por linha:                                        │
+│      for _, row in batch.iterrows():  ⚠️ LENTO!                           │
+│          # Processa cada linha                                             │
+│                                                                             │
+│   2. Converte para lista de tuplas                                         │
+│                                                                             │
+│   3. Executa INSERT no SQL Server:                                         │
+│      cursor.executemany(insert_sql, batch_data)                           │
+│                                                                             │
+│   4. Faz COMMIT da transação                                               │
+│                                                                             │
+│   • Tempo por lote: ~2-5 segundos                                          │
+│   • Para 50.000 registros: 50 lotes × 3s = ~2-3 minutos                   │
+│   • Para 100.000 registros: 100 lotes × 3s = ~5-8 minutos                 │
+│                                                                             │
+│ 📦 DADOS ARMAZENADOS: SQL Server (SISOPEC.MOVIMENTO_SISCOM)               │
+│    ✅ PERMANENTE - Dados ficam no banco                                     │
+└─────────────────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ETAPA 7: ATUALIZAÇÃO DE CONTROLE                                            │
+│ ⏱️ Tempo: ~1 segundo                                                       │
+│ 📍 Onde: SQL Server (tabela de controle)                                     │
+│                                                                             │
+│ • Insere registro na tabela metadata_controle_importacao                   │
+│ • Registra: número de linhas, hash, status, data/hora                      │
+└─────────────────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ETAPA 8: FINALIZAÇÃO                                                        │
+│ ⏱️ Tempo: ~1 segundo                                                       │
+│                                                                             │
+│ • Fecha conexões                                                            │
+│ • Limpa memória                                                             │
+│ • Gera log final                                                            │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                    RESUMO: ONDE OS DADOS SÃO ARMAZENADOS                    ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 1. BIGQUERY                                                                  │
+│    📍 Google Cloud (banco de dados)                                         │
+│    ✅ Permanente                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+                              │
+                              │ Extração
+                              ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 2. MEMÓRIA RAM (DataFrame pandas)                                           │
+│    📍 RAM do computador onde o script roda                                   │
+│    ❌ Temporário - Dados são perdidos se script falhar                       │
+│                                                                             │
+│    • DataFrame 'df' (dados originais)                                       │
+│    • DataFrame 'df_filtrado' (dados processados)                            │
+│    • String temporária para hash                                           │
+│    • Listas de tuplas para batch                                           │
+└─────────────────────────────────────────────────────────────────────────────┘
+                              │
+                              │ Inserção
+                              ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 3. SQL SERVER                                                                │
+│    📍 Banco de dados SQL Server (172.16.0.11:1433)                         │
+│    ✅ Permanente - Dados ficam no banco                                     │
+│                                                                             │
+│    • Tabela: SISOPEC.MOVIMENTO_SISCOM                                       │
+│    • Tabela de controle: SISOPEC.metadata_controle_importacao              │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                    TEMPO ESTIMADO POR ETAPA (50.000 linhas)                  ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ETAPA                    │ TEMPO      │ % DO TOTAL │ GARGALO?              │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ 1. Inicialização         │ 2-5s       │ 1%         │ ❌                    │
+│ 2. Conexão SQL           │ 1-3s       │ 1%         │ ❌                    │
+│ 3. Extração BigQuery     │ 30-90s     │ 20%        │ ⚠️ Médio              │
+│ 4. Geração Hash          │ 60-300s    │ 40%        │ 🔴 ALTO              │
+│ 5. Preparação Dados      │ 60-180s    │ 25%        │ ⚠️ Médio              │
+│ 6. Inserção SQL          │ 120-180s   │ 10%        │ ⚠️ Médio              │
+│ 7. Controle              │ 1s         │ <1%        │ ❌                    │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ TOTAL                    │ ~5-15 min   │ 100%       │                       │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                    PRINCIPAIS GARGALOS E SOLUÇÕES                            ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 🔴 GARGALO #1: Geração de Hash (40% do tempo)                              │
+│                                                                             │
+│ PROBLEMA:                                                                   │
+│   df.to_string() converte TODO o DataFrame para string                     │
+│   • Muito lento para grandes volumes                                       │
+│                                                                             │
+│ SOLUÇÃO:                                                                    │
+│   Usar pd.util.hash_pandas_object(df)                                      │
+│   • 10-100x mais rápido                                                     │
+│   • Ganho: 10-30% do tempo total                                           │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ⚠️ GARGALO #2: Processamento com apply() (25% do tempo)                     │
+│                                                                             │
+│ PROBLEMA:                                                                   │
+│   df[col].apply(funcao) processa linha por linha                          │
+│   • Muito lento                                                             │
+│                                                                             │
+│ SOLUÇÃO:                                                                    │
+│   Usar operações vetorizadas do pandas                                     │
+│   • df[col].str.strip() ao invés de apply()                                │
+│   • Ganho: 15-25% do tempo de processamento                                │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ⚠️ GARGALO #3: Preparação de Batch com iterrows() (10% do tempo)            │
+│                                                                             │
+│ PROBLEMA:                                                                   │
+│   for _, row in batch.iterrows() é muito lento                             │
+│   • Processa linha por linha                                                │
+│                                                                             │
+│ SOLUÇÃO:                                                                    │
+│   Usar batch.values.tolist() ou batch.itertuples()                        │
+│   • Muito mais rápido                                                       │
+│   • Ganho: 10-20% do tempo de inserção                                    │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ⚠️ GARGALO #4: Batch Size Pequeno (5% do tempo)                             │
+│                                                                             │
+│ PROBLEMA:                                                                   │
+│   BATCH_SIZE = 1000 pode ser aumentado                                     │
+│   • Muitas transações pequenas = overhead                                  │
+│                                                                             │
+│ SOLUÇÃO:                                                                    │
+│   Aumentar para 2500-5000 (testar)                                        │
+│   • Menos transações = menos overhead                                      │
+│   • Ganho: 5-10% do tempo de inserção                                     │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                    GANHO POTENCIAL COM OTIMIZAÇÕES                           ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Otimizações Rápidas:     15-35% de redução no tempo total                  │
+│ Otimizações Médias:      +15-30% adicional                                 │
+│ Otimizações Avançadas:    +20-40% adicional                                │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ GANHO TOTAL POTENCIAL:   30-60% de redução no tempo total                 │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
